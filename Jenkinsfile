@@ -37,4 +37,5 @@ pipeline {
 		echo 'Docker Image pushed successfully'		
 	}
     }
+  }
 }
