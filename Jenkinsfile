@@ -29,7 +29,7 @@ pipeline {
 			{
 			sh '''
 				set +x
-				echo "$DOCKERHUB_TOKEN" | docker login--username "$DOCKERHUB_USER" --password-stdin
+				echo "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USER" --password-stdin
 				docker push amed351/kanban-dashboard:$(git rev-parse --short HEAD)
 				docker logout
 			'''	   
