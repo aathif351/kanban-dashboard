@@ -78,10 +78,12 @@ pipeline {
                         fi
 
                         docker run -d \
-                                --name kanban-app \
-                                -p 80:80 \
-                                --restart unless-stopped \
-                                amed351/kanban-dashboard:$(git rev-parse --short HEAD)
+				--name kanban-app \
+				-p 80:80 \
+				--memory="512m" \
+				--cpus="0.5" \
+				--restart unless-stopped \
+				amed351/kanban-dashboard:$(git rev-parse --short HEAD)
                         echo "Deployment command completed"
                         '''
         }
