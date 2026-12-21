@@ -94,6 +94,7 @@ pipeline {
                         for i in $(seq 1 10); do
                                 if docker container inspect kanban-app >/dev/null 2>&1 &&
                                    [ "$(docker inspect -f '{{.State.Running}}' kanban-app)" = "true" ] &&
+				   [ "$(docker inspect -f '{{.State.Health.Status}}' kanban-app)" = "healthy" ] &&
                                    curl -fsS http://localhost/ > /dev/null; then
                                         echo "Application is responding successfully"
                                         exit 0
