@@ -93,6 +93,8 @@ pipeline {
                         echo 'Checking application health'
                         sh '''
                         set -e
+			echo "TEST: Simulating health check failure"
+			exit 1
                         for i in $(seq 1 10); do
                                 if docker container inspect kanban-app >/dev/null 2>&1 &&
                                    [ "$(docker inspect -f '{{.State.Running}}' kanban-app)" = "true" ] &&
