@@ -79,9 +79,9 @@ pipeline {
                         script: '''
                             set -e
 
-                            if grep -q 'server kanban-blue:80;' "$NGINX_CONF"; then
+                            if grep -q 'server kanban-blue:8080;' "$NGINX_CONF"; then
                                 echo blue
-                            elif grep -q 'server kanban-green:80;' "$NGINX_CONF"; then
+                            elif grep -q 'server kanban-green:8080;' "$NGINX_CONF"; then
                                 echo green
                             else
                                 echo "Cannot identify active environment" >&2
@@ -123,7 +123,7 @@ pipeline {
                     docker run -d \
                         --name "$CONTAINER" \
                         --network "$DOCKER_NETWORK" \
-                        -p "$TARGET_PORT:80" \
+                        -p "$TARGET_PORT:8080" \
                         --memory="512m" \
                         --cpus="0.5" \
                         --restart unless-stopped \
@@ -184,10 +184,10 @@ pipeline {
                     echo "Switching traffic from $ACTIVE_ENV to $TARGET_ENV"
 
                     # Generate the new configuration.
-                    sed "s/server kanban-$ACTIVE_ENV:80;/server kanban-$TARGET_ENV:80;/" \
+                    sed "s/server kanban-$ACTIVE_ENV:8080;/server kanban-$TARGET_ENV:8080;/" \
                         "$NGINX_CONF" > "$WORKSPACE/nginx.conf.new"
 
-                    grep -q "server kanban-$TARGET_ENV:80;" \
+                    grep -q "server kanban-$TARGET_ENV:8080;" \
                         "$WORKSPACE/nginx.conf.new"
 
                     # Write into the existing bind-mounted file.
