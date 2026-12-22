@@ -208,8 +208,6 @@ pipeline {
 
                 sh '''
                     set -e
-                    echo "Test Failed Intentionaly"
-		    exit 1	
                     for i in $(seq 1 10); do
                         if curl -fsS http://localhost/ >/dev/null; then
                             echo "Production application is responding"
