@@ -11,7 +11,6 @@ pipeline {
         DOCKER_NETWORK = 'kanban-app-net'
         NGINX_CONF = '/opt/kanban-deploy/nginx.conf'
         NGINX_PROXY = 'kanban-proxy'
-        SWITCH_ATTEMPTED = 'false'
     }
 
     stages {
@@ -175,9 +174,8 @@ pipeline {
                     sh '''
                         set -e
                         cp "$NGINX_CONF" "$WORKSPACE/nginx.conf.backup"
-                    '''
-
-                    env.SWITCH_ATTEMPTED = 'true'
+                        touch "$WORKSPACE/switch_attempted"
+		'''
                 }
 
                 sh '''
@@ -239,7 +237,7 @@ pipeline {
 
         failure {
             script {
-                if (env.SWITCH_ATTEMPTED == 'true' &&
+                if (fileExists('switch_attempted') &&
                     fileExists('nginx.conf.backup')) {
 
                     echo 'Deployment failed. Restoring previous Nginx routing.'
