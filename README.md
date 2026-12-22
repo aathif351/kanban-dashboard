@@ -1,3 +1,10 @@
+# URLS:
+Github : https://github.com/aathif351/kanban-dashboard/
+Docker hub : https://hub.docker.com/repository/docker/amed351/kanban-dashboard/general
+Ec2 :  http://18.61.30.207/
+
+
+
 # React + TypeScript + Vite
 
 This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
