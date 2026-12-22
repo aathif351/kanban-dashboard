@@ -266,5 +266,13 @@ pipeline {
                 }
             }
         }
+always {
+    sh '''
+        rm -f \
+            "$WORKSPACE/switch_attempted" \
+            "$WORKSPACE/nginx.conf.backup" \
+            "$WORKSPACE/nginx.conf.new"
+    '''
+}
     }
 }
