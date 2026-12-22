@@ -1,133 +1,273 @@
+
 pipeline {
     agent any
+
+    options {
+        disableConcurrentBuilds()
+    }
+
+    environment {
+        IMAGE_REPO = 'amed351/kanban-dashboard'
+        DOCKER_NETWORK = 'kanban-app-net'
+        NGINX_CONF = '/opt/kanban-deploy/nginx.conf'
+        NGINX_PROXY = 'kanban-proxy'
+        SWITCH_ATTEMPTED = 'false'
+    }
+
     stages {
-        stage('checkout') {
-                 steps {
-                        echo 'Starting gitHub checkout..'
-                        git branch: 'main',
-                                url: 'https://github.com/aathif351/kanban-dashboard.git'
+
+        stage('Checkout') {
+            steps {
+                echo 'Checking out application source'
+
+                git branch: 'main',
+                    url: 'https://github.com/aathif351/kanban-dashboard.git'
+
+                script {
+                    env.IMAGE_TAG = sh(
+                        script: 'git rev-parse --short HEAD',
+                        returnStdout: true
+                    ).trim()
+
+                    echo "Building image tag: ${env.IMAGE_TAG}"
+                }
             }
         }
-        stage('docker build + tag'){
-                steps {
-                        echo 'Building Docker Image'
-                        sh 'docker build -t amed351/kanban-dashboard:$(git rev-parse --short HEAD) .'
 
-           }
+        stage('Docker Build') {
+            steps {
+                echo 'Building Docker image'
+
+                sh '''
+                    set -e
+                    docker build -t "$IMAGE_REPO:$IMAGE_TAG" .
+                '''
+            }
         }
-        stage('registry login + push'){
-                steps {
-                        echo 'Starting Docker Hub login and push'
-                        withCredentials([
-                                usernamePassword(
-                                        credentialsId: 'docker-cred',
-                                        usernameVariable: 'DOCKERHUB_USER',
-                                        passwordVariable: 'DOCKERHUB_TOKEN'
-                                )
-                        ])
-                        {
-                        sh '''
-    set +x
-    set -e
-    trap 'docker logout >/dev/null 2>&1 || true' EXIT
 
-    echo "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USER" --password-stdin
-    docker push amed351/kanban-dashboard:$(git rev-parse --short HEAD)
-'''
-                        }
-                echo 'Docker Image pushed successfully'
-         }
-      }
-      stage('Deploy to EC2') {
-                steps {
-                        echo 'Deploying application to EC2'
-                        sh '''
+        stage('Registry Login and Push') {
+            steps {
+                withCredentials([
+                    usernamePassword(
+                        credentialsId: 'docker-cred',
+                        usernameVariable: 'DOCKERHUB_USER',
+                        passwordVariable: 'DOCKERHUB_TOKEN'
+                    )
+                ]) {
+                    sh '''
+                        set +x
                         set -e
-                        rm -f .deployment_started .old_container_found
-                        echo "Pulling image"
-                        docker pull amed351/kanban-dashboard:$(git rev-parse --short HEAD)
-                        if docker container inspect kanban-app >/dev/null 2>&1; then
-                            touch .old_container_found
-                        fi
-                        touch .deployment_started
-                        docker rm -f kanban-app-previous 2>/dev/null || true
-                        if docker container inspect kanban-app >/dev/null 2>&1; then
-                                docker stop kanban-app
-                                docker rename kanban-app kanban-app-previous
-                        fi
 
-                        docker run -d \
-                                --name kanban-app \
-                                -p 80:80 \
-                                --memory="512m" \
-                                --cpus="0.5" \
-                                --restart unless-stopped \
-                                amed351/kanban-dashboard:$(git rev-parse --short HEAD)
-                        echo "Deployment command completed"
-                        '''
-        }
-     }
-     stage('Health Check') {
-                steps {
-                        echo 'Checking application health'
-                        sh '''
-                        set -e
-                        for i in $(seq 1 10); do
-                                if docker container inspect kanban-app >/dev/null 2>&1 &&
-                                   [ "$(docker inspect -f '{{.State.Running}}' kanban-app)" = "true" ] &&
-                                   [ "$(docker inspect -f '{{.State.Health.Status}}' kanban-app)" = "healthy" ] &&
-                                   curl -fsS http://localhost/ > /dev/null; then
-                                        echo "Application is responding successfully"
-                                        exit 0
-                                fi
-                                echo "Attempt $i failed. Retrying in 5 seconds..."
-                                sleep 5
-                        done
-                         echo "Health check failed"
-                         exit 1
-                        '''
+                        trap 'docker logout >/dev/null 2>&1 || true' EXIT
+
+                        echo "$DOCKERHUB_TOKEN" |
+                            docker login \
+                            --username "$DOCKERHUB_USER" \
+                            --password-stdin
+
+                        docker push "$IMAGE_REPO:$IMAGE_TAG"
+                    '''
                 }
-     }
-  }
 
-post {
+                echo 'Image pushed successfully'
+            }
+        }
 
-failure {
-sh '''
-    set +e
+        stage('Detect Active Environment') {
+            steps {
+                script {
+                    env.ACTIVE_ENV = sh(
+                        script: '''
+                            set -e
 
-    if [ ! -f .deployment_started ]; then
-        echo "Deployment was not started. No rollback required."
-        exit 0
-    fi
+                            if grep -q 'server kanban-blue:80;' "$NGINX_CONF"; then
+                                echo blue
+                            elif grep -q 'server kanban-green:80;' "$NGINX_CONF"; then
+                                echo green
+                            else
+                                echo "Cannot identify active environment" >&2
+                                exit 1
+                            fi
+                        ''',
+                        returnStdout: true
+                    ).trim()
 
-    if [ -f .old_container_found ]; then
+                    env.TARGET_ENV =
+                        env.ACTIVE_ENV == 'blue' ? 'green' : 'blue'
 
-        if docker container inspect kanban-app-previous >/dev/null 2>&1; then
-            echo "Restoring previous application"
+                    env.TARGET_PORT =
+                        env.TARGET_ENV == 'blue' ? '8081' : '8082'
 
-            docker rm -f kanban-app 2>/dev/null || true
+                    echo "Current active: ${env.ACTIVE_ENV}"
+                    echo "New deployment target: ${env.TARGET_ENV}"
+                }
+            }
+        }
 
-            if docker rename kanban-app-previous kanban-app &&
-                docker start kanban-app; then
-                    echo "Previous application restored"
-            else
-                    echo "ERROR: Previous application restoration failed"
-            fi
+        stage('Deploy to Inactive Environment') {
+            steps {
+                echo 'Deploying new image to inactive environment'
 
-        else
-            echo "ERROR: Previous container unavailable"
-        fi
+                sh '''
+                    set -e
 
-    else
-        echo "No previous deployment existed. Removing failed container."
-        docker rm -f kanban-app 2>/dev/null || true
-    fi
-'''
-}
+                    CONTAINER="kanban-$TARGET_ENV"
 
-    success {
-        echo 'Pipeline completed successfully and webhook configured!'
+                    echo "Pulling new image"
+                    docker pull "$IMAGE_REPO:$IMAGE_TAG"
+
+                    echo "Removing old inactive environment container"
+                    docker rm -f "$CONTAINER" 2>/dev/null || true
+
+                    echo "Starting new container"
+
+                    docker run -d \
+                        --name "$CONTAINER" \
+                        --network "$DOCKER_NETWORK" \
+                        -p "$TARGET_PORT:80" \
+                        --memory="512m" \
+                        --cpus="0.5" \
+                        --restart unless-stopped \
+                        "$IMAGE_REPO:$IMAGE_TAG"
+                '''
+            }
+        }
+
+        stage('Inactive Environment Health Check') {
+            steps {
+                echo 'Checking new environment health'
+
+                sh '''
+                    set -e
+
+                    CONTAINER="kanban-$TARGET_ENV"
+
+                    for i in $(seq 1 30); do
+
+                        RUNNING=$(docker inspect \
+                            -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null || echo false)
+
+                        HEALTH=$(docker inspect \
+                            -f '{{.State.Health.Status}}' "$CONTAINER" 2>/dev/null || echo unknown)
+
+                        if [ "$RUNNING" = "true" ] &&
+                           [ "$HEALTH" = "healthy" ] &&
+                           curl -fsS "http://localhost:$TARGET_PORT/" >/dev/null; then
+
+                            echo "$CONTAINER is healthy"
+                            exit 0
+                        fi
+
+                        echo "Attempt $i: waiting for container health"
+                        sleep 5
+                    done
+
+                    echo "New environment health check failed"
+                    exit 1
+                '''
+            }
+        }
+
+        stage('Switch Nginx Traffic') {
+            steps {
+                script {
+                    // Preserve the current routing for rollback.
+                    sh '''
+                        set -e
+                        cp "$NGINX_CONF" "$WORKSPACE/nginx.conf.backup"
+                    '''
+
+                    env.SWITCH_ATTEMPTED = 'true'
+                }
+
+                sh '''
+                    set -e
+
+                    echo "Switching traffic from $ACTIVE_ENV to $TARGET_ENV"
+
+                    # Generate the new configuration.
+                    sed "s/server kanban-$ACTIVE_ENV:80;/server kanban-$TARGET_ENV:80;/" \
+                        "$NGINX_CONF" > "$WORKSPACE/nginx.conf.new"
+
+                    grep -q "server kanban-$TARGET_ENV:80;" \
+                        "$WORKSPACE/nginx.conf.new"
+
+                    # Write into the existing bind-mounted file.
+                    cat "$WORKSPACE/nginx.conf.new" > "$NGINX_CONF"
+
+                    echo "Validating Nginx configuration"
+                    docker exec "$NGINX_PROXY" nginx -t
+
+                    echo "Reloading Nginx"
+                    docker exec "$NGINX_PROXY" nginx -s reload
+                '''
+            }
+        }
+
+        stage('Production Health Check') {
+            steps {
+                echo 'Validating public application endpoint'
+
+                sh '''
+                    set -e
+
+                    for i in $(seq 1 10); do
+                        if curl -fsS http://localhost/ >/dev/null; then
+                            echo "Production application is responding"
+                            exit 0
+                        fi
+
+                        echo "Attempt $i failed. Retrying..."
+                        sleep 3
+                    done
+
+                    echo "Production health check failed"
+                    exit 1
+                '''
+            }
+        }
     }
-}
+
+    post {
+
+        success {
+            echo 'BLUE-GREEN deployment completed successfully!'
+            echo "Active environment: ${env.TARGET_ENV}"
+            echo "Image: ${env.IMAGE_REPO}:${env.IMAGE_TAG}"
+        }
+
+        failure {
+            script {
+                if (env.SWITCH_ATTEMPTED == 'true' &&
+                    fileExists('nginx.conf.backup')) {
+
+                    echo 'Deployment failed. Restoring previous Nginx routing.'
+
+                    sh '''
+                        set +e
+
+                        cat "$WORKSPACE/nginx.conf.backup" > "$NGINX_CONF"
+
+                        if docker exec "$NGINX_PROXY" nginx -t; then
+
+                            docker exec "$NGINX_PROXY" nginx -s reload
+
+                            echo "Previous routing restored"
+
+                            curl -fsS http://localhost/ >/dev/null &&
+                                echo "Previous production endpoint is responding" ||
+                                echo "WARNING: Previous endpoint verification failed"
+
+                        else
+                            echo "ERROR: Restored Nginx configuration is invalid"
+                        fi
+                    '''
+
+                } else {
+                    echo 'Failure occurred before traffic switching.'
+                    echo 'Existing active environment was not changed.'
+                }
+            }
+        }
+    }
 }
